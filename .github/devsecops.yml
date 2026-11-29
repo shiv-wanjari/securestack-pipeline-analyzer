@@ -1,0 +1,230 @@
+# =====================================================================
+# DevSecOps Pipeline Security Analyzer - SecureStack Technologies
+# =====================================================================
+name: DevSecOps Security Analyzer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: # lets you re-run it manually from the Actions tab
+
+# Pipeline hardening: least-privilege token (read-only by default)
+permissions:
+  contents: read
+
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # -------------------------------------------------------------------
+  # 1. SECRET SCANNING - finds keys/passwords committed to the repo
+  # -------------------------------------------------------------------
+  secret-scan:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history so old commits are scanned too)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz \
+            | tar -xz gitleaks
+          sudo mv gitleaks /usr/local/bin/
+          gitleaks version
+
+      - name: Scan repository for secrets
+        run: |
+          mkdir -p reports
+          gitleaks detect --source . --redact --verbose \
+            --report-format json --report-path reports/gitleaks.json \
+            --exit-code 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: reports/
+
+  # -------------------------------------------------------------------
+  # 2. DEPENDENCY SCANNING (SCA) - vulnerable / outdated libraries
+  # -------------------------------------------------------------------
+  dependency-scan:
+    name: Dependency Scan (Snyk)
+    runs-on: ubuntu-latest
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install project dependencies (scanners need the dependency tree)
+        working-directory: app
+        run: |
+          mkdir -p ../reports
+          pip install -r requirements.txt
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Install Snyk CLI
+        run: npm install -g snyk
+
+      - name: Snyk - Python dependencies
+        if: env.SNYK_TOKEN != ''
+        working-directory: app
+        run: |
+          snyk test --file=requirements.txt --package-manager=pip \
+            --json-file-output=../reports/snyk-python.json || true
+
+      - name: Snyk - Node.js dependencies
+        if: env.SNYK_TOKEN != ''
+        working-directory: app
+        run: |
+          snyk test --file=package.json \
+            --json-file-output=../reports/snyk-node.json || true
+
+      - name: Snyk - send snapshot to Snyk dashboard
+        if: env.SNYK_TOKEN != ''
+        working-directory: app
+        run: snyk monitor --all-projects || true
+
+      - name: Outdated libraries report
+        working-directory: app
+        run: |
+          echo "=== Outdated Python packages ==="
+          pip list --outdated || true
+          echo "=== Outdated npm packages ==="
+          npm outdated || true
+
+      - name: pip-audit (OSV / PyPI advisory database)
+        working-directory: app
+        run: |
+          pipx run pip-audit -r requirements.txt || true
+          pipx run pip-audit -r requirements.txt -f json -o ../reports/pip-audit.json || true
+
+      - name: npm audit (GitHub advisory database)
+        working-directory: app
+        run: |
+          npm audit || true
+          npm audit --json > ../reports/npm-audit.json || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-reports
+          path: reports/
+
+  # -------------------------------------------------------------------
+  # 3. INFRASTRUCTURE-AS-CODE SCANNING - Terraform misconfigurations
+  # -------------------------------------------------------------------
+  iac-scan:
+    name: Terraform Security Scan (Checkov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform format check
+        working-directory: infra
+        run: terraform fmt -check -recursive
+        continue-on-error: true
+
+      - name: Terraform validate (syntax only - nothing is deployed)
+        working-directory: infra
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Checkov
+        run: pip install checkov
+
+      - name: Checkov scan (readable output)
+        run: checkov -d infra --framework terraform --compact --soft-fail
+
+      - name: Checkov scan (JSON report)
+        run: |
+          mkdir -p reports
+          checkov -d infra --framework terraform -o json --soft-fail > reports/checkov.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checkov-report
+          path: reports/
+
+  # -------------------------------------------------------------------
+  # 4. SECURITY INSIGHTS - statistics + charts from the dataset
+  # -------------------------------------------------------------------
+  insights:
+    name: Security Insights (dataset analysis)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install analysis libraries
+        run: pip install pandas openpyxl matplotlib tabulate
+
+      - name: Generate insights
+        run: python scripts/analyze.py data/devsecops_dataset.xlsx reports
+
+      - name: Publish insights to the run summary page
+        run: cat reports/security_insights.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: security-insights
+          path: reports/
+
+  # -------------------------------------------------------------------
+  # 5. SECURITY GATE - decides whether deployment is allowed
+  # -------------------------------------------------------------------
+  security-gate:
+    name: Security Gate
+    runs-on: ubuntu-latest
+    needs: [secret-scan, dependency-scan, iac-scan, insights]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect all reports
+        uses: actions/download-artifact@v4
+        with:
+          path: reports
+          merge-multiple: true
+
+      - name: Evaluate security policy
+        run: python3 scripts/security_gate.py reports
+
+      - name: Upload consolidated security report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: consolidated-security-report
+          path: reports/
+
+  # -------------------------------------------------------------------
+  # 6. DEPLOY (simulated) - only runs if the gate passed
+  # -------------------------------------------------------------------
+  deploy:
+    name: Deploy to Production (simulated)
+    runs-on: ubuntu-latest
+    needs: security-gate
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - run: echo "All security checks passed - deploying application..."
