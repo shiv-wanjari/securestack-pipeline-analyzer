@@ -1,12 +1,9 @@
-# ------------------------------------------------------------------
 # INTENTIONALLY VULNERABLE - FOR SECURITY TRAINING / ASSESSMENT ONLY
-# These old versions have well-known public CVEs so that Snyk /
-# pip-audit have something real to detect. NEVER use in production.
-# ------------------------------------------------------------------
-django==2.2.0        # SQL injection, DoS, XSS CVEs (e.g. CVE-2019-14234)
+# Old versions with public CVEs so Snyk / pip-audit can detect them.
+django==2.2.0        # SQL injection (CVE-2019-14234)
 flask==0.12.2        # DoS via crafted JSON (CVE-2018-1000656)
 werkzeug==0.14.1     # Debugger / cookie issues (CVE-2019-14806)
 jinja2==2.10         # Sandbox escape (CVE-2019-10906)
 requests==2.19.0     # Leaks Authorization header on redirect (CVE-2018-18074)
-urllib3==1.24.1      # CRLF injection (CVE-2019-11236)
+urllib3==1.23        # CRLF injection (CVE-2019-11236)
 sqlparse==0.4.1      # ReDoS (CVE-2021-32839)
