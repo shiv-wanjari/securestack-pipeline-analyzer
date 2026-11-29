@@ -1,6 +1,5 @@
-# =====================================================================
 # DevSecOps Pipeline Security Analyzer - SecureStack Technologies
-# =====================================================================
+# (flat layout: all project files are in the repository root)
 name: DevSecOps Security Analyzer
 
 on:
@@ -70,9 +69,8 @@ jobs:
           node-version: "20"
 
       - name: Install project dependencies (scanners need the dependency tree)
-        working-directory: app
         run: |
-          mkdir -p ../reports
+          mkdir -p reports
           pip install -r requirements.txt
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 
@@ -81,42 +79,37 @@ jobs:
 
       - name: Snyk - Python dependencies
         if: env.SNYK_TOKEN != ''
-        working-directory: app
         run: |
           snyk test --file=requirements.txt --package-manager=pip \
-            --json-file-output=../reports/snyk-python.json || true
+            --json-file-output=reports/snyk-python.json || true
 
       - name: Snyk - Node.js dependencies
         if: env.SNYK_TOKEN != ''
-        working-directory: app
         run: |
           snyk test --file=package.json \
-            --json-file-output=../reports/snyk-node.json || true
+            --json-file-output=reports/snyk-node.json || true
 
       - name: Snyk - send snapshot to Snyk dashboard
         if: env.SNYK_TOKEN != ''
-        working-directory: app
         run: snyk monitor --all-projects || true
 
       - name: Outdated libraries report
-        working-directory: app
         run: |
           echo "=== Outdated Python packages ==="
           pip list --outdated || true
           echo "=== Outdated npm packages ==="
           npm outdated || true
 
+      # Open-source backup scanners (work even without a Snyk token)
       - name: pip-audit (OSV / PyPI advisory database)
-        working-directory: app
         run: |
           pipx run pip-audit -r requirements.txt || true
-          pipx run pip-audit -r requirements.txt -f json -o ../reports/pip-audit.json || true
+          pipx run pip-audit -r requirements.txt -f json -o reports/pip-audit.json || true
 
       - name: npm audit (GitHub advisory database)
-        working-directory: app
         run: |
           npm audit || true
-          npm audit --json > ../reports/npm-audit.json || true
+          npm audit --json > reports/npm-audit.json || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -135,12 +128,10 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
 
       - name: Terraform format check
-        working-directory: infra
-        run: terraform fmt -check -recursive
+        run: terraform fmt -check main.tf
         continue-on-error: true
 
       - name: Terraform validate (syntax only - nothing is deployed)
-        working-directory: infra
         run: |
           terraform init -backend=false -input=false
           terraform validate
@@ -153,12 +144,12 @@ jobs:
         run: pip install checkov
 
       - name: Checkov scan (readable output)
-        run: checkov -d infra --framework terraform --compact --soft-fail
+        run: checkov -f main.tf --framework terraform --compact --soft-fail
 
       - name: Checkov scan (JSON report)
         run: |
           mkdir -p reports
-          checkov -d infra --framework terraform -o json --soft-fail > reports/checkov.json
+          checkov -f main.tf --framework terraform -o json --soft-fail > reports/checkov.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -182,7 +173,7 @@ jobs:
         run: pip install pandas openpyxl matplotlib tabulate
 
       - name: Generate insights
-        run: python scripts/analyze.py data/devsecops_dataset.xlsx reports
+        run: python analyze.py devsecops_dataset.xlsx reports
 
       - name: Publish insights to the run summary page
         run: cat reports/security_insights.md >> "$GITHUB_STEP_SUMMARY"
@@ -209,7 +200,7 @@ jobs:
           merge-multiple: true
 
       - name: Evaluate security policy
-        run: python3 scripts/security_gate.py reports
+        run: python3 security_gate.py reports
 
       - name: Upload consolidated security report
         if: always()
