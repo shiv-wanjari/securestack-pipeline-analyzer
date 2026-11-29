@@ -1,0 +1,14 @@
+{
+  "name": "securestack-demo-api",
+  "version": "1.0.0",
+  "description": "INTENTIONALLY VULNERABLE demo service for DevSecOps assessment. Do not deploy.",
+  "main": "server.js",
+  "private": true,
+  "dependencies": {
+    "express": "4.16.0",
+    "lodash": "4.17.4",
+    "jsonwebtoken": "8.0.0",
+    "minimist": "0.0.8",
+    "axios": "0.18.0"
+  }
+}
